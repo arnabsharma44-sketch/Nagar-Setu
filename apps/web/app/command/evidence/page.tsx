@@ -200,7 +200,7 @@ export default function EvidenceVerificationPage() {
       <div className="mb-5 rounded-[12px] border border-[var(--accent-primary)]/30 bg-[var(--accent-soft)] px-4 py-3 text-xs text-[var(--accent-primary)] flex gap-2 items-start">
         <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5" />
         <span>
-          <strong>Responsible AI guardrails:</strong> Verification results are candidate assessments, never definitive legal findings.
+          <strong>Responsible  guardrails:</strong> Verification results are candidate assessments, never definitive legal findings.
           Missing EXIF metadata does <em>not</em> indicate forgery. Gallery upload browser GPS is <em>never</em> used as capture coordinates.
           Camera serial numbers are <em>never</em> fabricated for gallery uploads. All results require human review before action.
         </span>
@@ -227,11 +227,10 @@ export default function EvidenceVerificationPage() {
           <button
             key={s}
             onClick={() => setFilterStatus(s)}
-            className={`rounded-[8px] border px-3 py-1 text-xs font-medium transition ${
-              filterStatus === s
-                ? "border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-                : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/40"
-            }`}
+            className={`rounded-[8px] border px-3 py-1 text-xs font-medium transition ${filterStatus === s
+              ? "border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]"
+              : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)]/40"
+              }`}
           >
             {s === "all" ? `All (${DEMO_EVIDENCE.length})` : RESULT_CONFIG[s as keyof typeof RESULT_CONFIG]?.label ?? s}
           </button>
