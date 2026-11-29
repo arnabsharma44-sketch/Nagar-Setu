@@ -92,8 +92,23 @@ export function AppShell({
   const cityLabel = org?.city ? `${org.city}${org.state ? `, ${org.state}` : ""}` : null;
 
   const isActive = (href: string) => {
+    // Root overview pages: exact match only.
     if (href === "/command" || href === "/admin") return pathname === href;
-    return pathname === href || pathname.startsWith(href + "/");
+    // For every other link, check whether this link is the *most specific*
+    // match.  A nav item is active only when no other nav item in the same
+    // list has a longer (more specific) href that also matches the pathname.
+    // This prevents `/command/cameras` from lighting up while the user is on
+    // `/command/cameras/directory`.
+    const exactOrChild = pathname === href || pathname.startsWith(href + "/");
+    if (!exactOrChild) return false;
+    // Check that no sibling item is a more-specific prefix of the pathname.
+    const siblings = nav; // the nav array in scope via closure
+    return !siblings.some(
+      (item) =>
+        item.href !== href &&
+        item.href.startsWith(href + "/") &&
+        (pathname === item.href || pathname.startsWith(item.href + "/")),
+    );
   };
 
   const SidebarContent = (
