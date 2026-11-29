@@ -39,7 +39,8 @@ from app.services.evidence_ingest import allocate_evidence_code
 from app.services.evidence_verification import compute_perceptual_hash
 from app.services.events import publish_event
 from app.services.storage import build_storage_key, get_storage
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
+from sqlalchemy.orm import Session
 
 logger = logging.getLogger("roadguard.videos")
 
@@ -47,6 +48,40 @@ DETECTOR_NAME = (
     "synthetic-scene-colour-marker" if settings.detector_backend == "synthetic_scene" else "ultralytics-yolo"
 )
 RULES_VERSION = "1.0.0"
+
+
+def _dispatch_celery_job(job_id: str) -> None:
+    if settings.job_runner != "celery":
+        return
+    try:
+        from ai_engine.workers.celery_app import process_video_job
+
+        process_video_job.delay(job_id)
+    except Exception as exc:  # pragma: no cover - broker optional
+        logger.warning("celery_dispatch_failed job=%s error=%s", job_id, type(exc).__name__)
+
+
+def _schedule_celery_dispatch(session: Session, job_id: uuid.UUID) -> None:
+    """Dispatch the Celery task only after the DB transaction commits."""
+    if settings.job_runner != "celery":
+        return
+    if not session.in_transaction():
+        _dispatch_celery_job(str(job_id))
+        return
+    pending: list[str] = session.info.setdefault("_pending_celery_jobs", [])
+    pending.append(str(job_id))
+    if not session.info.get("_celery_commit_hooked"):
+        session.info["_celery_commit_hooked"] = True
+
+        def _on_commit(sess: Session) -> None:
+            for jid in sess.info.pop("_pending_celery_jobs", []):
+                _dispatch_celery_job(jid)
+
+        def _on_rollback(sess: Session) -> None:
+            sess.info.pop("_pending_celery_jobs", None)
+
+        event.listen(session, "after_commit", _on_commit)
+        event.listen(session, "after_rollback", _on_rollback)
 
 
 def _job_idempotency_key(video_id: uuid.UUID) -> str:
@@ -264,13 +299,7 @@ def enqueue_job(ctx: RequestContext, video: Video, *, force: bool) -> AIJob:
         metadata={"video_id": str(video.id)},
     )
 
-    if settings.job_runner == "celery":
-        try:
-            from ai_engine.workers.celery_app import process_video_job
-
-            process_video_job.delay(str(job.id))
-        except Exception as exc:  # pragma: no cover - broker optional
-            logger.warning("celery_dispatch_failed job=%s error=%s", job.id, type(exc).__name__)
+    _schedule_celery_dispatch(ctx.session, job.id)
 
     publish_event(
         organization_id=ctx.organization_id,
@@ -330,6 +359,7 @@ def retry_job(ctx: RequestContext, job_id: uuid.UUID) -> AIJob:
         request_id=ctx.request_id,
         summary="Failed job re-queued by an operator.",
     )
+    _schedule_celery_dispatch(ctx.session, job.id)
     return job
 
 

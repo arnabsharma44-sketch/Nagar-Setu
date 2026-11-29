@@ -32,12 +32,23 @@ celery_app.conf.update(
 )
 
 
-@celery_app.task(name="roadguard.process_video_job", bind=True, max_retries=0)
+@celery_app.task(name="roadguard.process_video_job", bind=True, max_retries=3)
 def process_video_job(self, job_id: str) -> dict:  # noqa: ANN001
     from ai_engine.workers.runner import process_job
+    from app.core.errors import NotFound
 
     logger.info("celery_job_received job=%s", job_id)
-    return process_job(job_id)
+    try:
+        return process_job(job_id)
+    except NotFound as exc:
+        if self.request.retries < self.max_retries:
+            logger.warning(
+                "celery_job_not_found_retrying job=%s attempt=%s",
+                job_id,
+                self.request.retries + 1,
+            )
+            raise self.retry(exc=exc, countdown=2) from exc
+        raise
 
 
 if __name__ == "__main__":  # pragma: no cover - container entrypoint
