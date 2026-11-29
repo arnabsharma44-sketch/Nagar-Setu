@@ -56,9 +56,15 @@ def sniff_container(head_bytes: bytes) -> str | None:
         if brand in {b"qt  "}:
             return "quicktime"
         return "mp4"
+    # QuickTime MOV files can begin with free/wide/moov/mdat atoms before ftyp/trak.
+    if len(head) >= 8 and head[4:8] in {b"moov", b"wide", b"free", b"mdat", b"skip"}:
+        return "quicktime"
     if head.startswith(b"\x1aE\xdf\xa3"):
         lowered = head_bytes[:64].lower()
         return "webm" if b"webm" in lowered else "matroska"
+    # Microsoft AVI (RIFF....AVI )
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"AVI ":
+        return "avi"
     return None
 
 
@@ -66,7 +72,7 @@ def verify_container(head_bytes: bytes) -> str:
     container = sniff_container(head_bytes)
     if container is None:
         raise UnsupportedMedia(
-            "The uploaded file is not a recognised video container (mp4, mov, mkv or webm)."
+            "The uploaded file is not a recognised video container (mp4, mov, avi, mkv or webm)."
         )
     return container
 

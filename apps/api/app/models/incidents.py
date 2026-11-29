@@ -75,6 +75,7 @@ class Incident(UUIDPrimaryKeyMixin, TenantScopedMixin, Base):
     )
 
     camera_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), index=True)
+    incident_code: Mapped[str | None] = mapped_column(String(64), index=True)
     video_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), index=True)
     ai_job_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), index=True)
     incident_type: Mapped[IncidentType] = mapped_column(enum_column(IncidentType), nullable=False)

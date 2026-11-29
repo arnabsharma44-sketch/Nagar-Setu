@@ -63,8 +63,15 @@ def list_incidents(
     codes = incident_service.camera_code_map(
         ctx.session, [row.camera_id for row in rows if row.camera_id]
     )
+    serials = incident_service.camera_serial_map(
+        ctx.session, [row.camera_id for row in rows if row.camera_id]
+    )
     payload = [
-        incident_out(row, camera_code=codes.get(row.camera_id) if row.camera_id else None)
+        incident_out(
+            row,
+            camera_code=codes.get(row.camera_id) if row.camera_id else None,
+            roadguard_serial=serials.get(row.camera_id) if row.camera_id else None,
+        )
         for row in rows
     ]
     return ok(payload, request, pagination=paginate(limit, offset, total))
@@ -78,9 +85,14 @@ def create_manual_incident(
     codes = incident_service.camera_code_map(
         ctx.session, [incident.camera_id] if incident.camera_id else []
     )
+    serials = incident_service.camera_serial_map(
+        ctx.session, [incident.camera_id] if incident.camera_id else []
+    )
     return ok(
         incident_out(
-            incident, camera_code=codes.get(incident.camera_id) if incident.camera_id else None
+            incident,
+            camera_code=codes.get(incident.camera_id) if incident.camera_id else None,
+            roadguard_serial=serials.get(incident.camera_id) if incident.camera_id else None,
         ),
         request,
     )
@@ -97,9 +109,14 @@ def get_incident(
     codes = incident_service.camera_code_map(
         ctx.session, [incident.camera_id] if incident.camera_id else []
     )
+    serials = incident_service.camera_serial_map(
+        ctx.session, [incident.camera_id] if incident.camera_id else []
+    )
     return ok(
         incident_out(
-            incident, camera_code=codes.get(incident.camera_id) if incident.camera_id else None
+            incident,
+            camera_code=codes.get(incident.camera_id) if incident.camera_id else None,
+            roadguard_serial=serials.get(incident.camera_id) if incident.camera_id else None,
         ),
         request,
     )
@@ -114,7 +131,7 @@ def incident_evidence(
     if incident is None:
         raise NotFound("Incident not found.")
     rows = incident_service.evidence_for_incident(ctx.session, incident.id)
-    return ok([evidence_out(row) for row in rows], request)
+    return ok([evidence_out(row, incident_code=incident.incident_code) for row in rows], request)
 
 
 @router.patch("/{incident_id}/review", response_model=Envelope[IncidentOut])
@@ -128,9 +145,14 @@ def review_incident(
     codes = incident_service.camera_code_map(
         ctx.session, [incident.camera_id] if incident.camera_id else []
     )
+    serials = incident_service.camera_serial_map(
+        ctx.session, [incident.camera_id] if incident.camera_id else []
+    )
     return ok(
         incident_out(
-            incident, camera_code=codes.get(incident.camera_id) if incident.camera_id else None
+            incident,
+            camera_code=codes.get(incident.camera_id) if incident.camera_id else None,
+            roadguard_serial=serials.get(incident.camera_id) if incident.camera_id else None,
         ),
         request,
     )

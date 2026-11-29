@@ -7,10 +7,13 @@ when configured, otherwise the in-repo claim/lease worker).
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from app.api.deps import RequestContext
 from app.core.audit import record_audit
@@ -19,15 +22,21 @@ from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationErro
 from app.models import (
     AIJob,
     Camera,
+    CaptureMethod,
     Evidence,
+    EvidenceSourceType,
     EvidenceType,
+    Incident,
     JobStage,
     JobStatus,
     Video,
+    VideoForensicsReport,
     VideoStatus,
 )
 from app.schemas.domain import UploadUrlRequest
 from app.services import media_validation
+from app.services.evidence_ingest import allocate_evidence_code
+from app.services.evidence_verification import compute_perceptual_hash
 from app.services.events import publish_event
 from app.services.storage import build_storage_key, get_storage
 from sqlalchemy import func, select
@@ -61,6 +70,12 @@ def create_upload_session(ctx: RequestContext, payload: UploadUrlRequest) -> tup
         if camera is None or camera.organization_id != ctx.organization_id:
             raise NotFound("Camera not found.")
 
+    incident: Incident | None = None
+    if payload.incident_id is not None:
+        incident = ctx.session.get(Incident, payload.incident_id)
+        if incident is None or incident.organization_id != ctx.organization_id:
+            raise NotFound("Incident not found.")
+
     video_id = uuid.uuid4()
     filename = media_validation.sanitize_filename(payload.filename)
     extension = "." + filename.rsplit(".", 1)[-1].lower()
@@ -72,7 +87,14 @@ def create_upload_session(ctx: RequestContext, payload: UploadUrlRequest) -> tup
         id=video_id,
         organization_id=ctx.organization_id,
         camera_id=camera.id if camera else None,
+        incident_id=incident.id if incident else None,
+        incident_category=payload.incident_category,
         uploaded_by=ctx.user_id,
+        upload_source=payload.upload_source or payload.source_type.value,
+        reported_latitude=payload.reported_latitude,
+        reported_longitude=payload.reported_longitude,
+        reported_location_label=payload.reported_location_label,
+        reported_incident_at=payload.reported_incident_at,
         storage_key=storage_key,
         original_filename=filename,
         content_type=content_type,
@@ -144,6 +166,7 @@ def complete_upload(ctx: RequestContext, video_id: uuid.UUID) -> Video:
 
     video.checksum_sha256 = digest.hexdigest()
     video.file_size_bytes = stat.size_bytes
+    video.uploaded_at = datetime.now(UTC)
     video.status = VideoStatus.UPLOADED
     video.validation_error = None
     ctx.session.flush()
@@ -160,7 +183,31 @@ def complete_upload(ctx: RequestContext, video_id: uuid.UUID) -> Video:
         summary=f"Upload finalised for {video.original_filename}.",
         metadata={"checksum_sha256": video.checksum_sha256, "size": stat.size_bytes},
     )
-    enqueue_job(ctx, video, force=False)
+    job = enqueue_job(ctx, video, force=False)
+    # Create initial queued forensic report linked to background job
+    existing_rep = ctx.session.execute(
+        select(VideoForensicsReport).where(
+            VideoForensicsReport.organization_id == ctx.organization_id,
+            VideoForensicsReport.video_id == video.id,
+        )
+    ).scalar_one_or_none()
+    if existing_rep is None:
+        ctx.session.add(
+            VideoForensicsReport(
+                organization_id=ctx.organization_id,
+                video_id=video.id,
+                ai_job_id=job.id,
+                job_status=JobStatus.QUEUED,
+                job_progress=0,
+                original_sha256=video.checksum_sha256,
+                reported_latitude=video.reported_latitude,
+                reported_longitude=video.reported_longitude,
+                reported_location_label=video.reported_location_label,
+                reported_incident_at=video.reported_incident_at or video.recorded_at,
+                camera_id=video.camera_id,
+            )
+        )
+        ctx.session.flush()
     return video
 
 
@@ -354,7 +401,11 @@ def create_completion_evidence(
     storage.put_bytes(key, data, content_type)
     evidence = Evidence(
         organization_id=ctx.organization_id,
+        evidence_code=allocate_evidence_code(ctx.session, ctx.organization_id),
         work_order_id=work_order_id,
+        source_type=EvidenceSourceType.WORK_ORDER_COMPLETION,
+        capture_method=CaptureMethod.MANUAL_FILE,
+        original_file_reference=key,
         storage_key=key,
         evidence_type=EvidenceType.COMPLETION_PHOTO
         if content_type.startswith("image/")
@@ -364,6 +415,7 @@ def create_completion_evidence(
         original_filename=media_validation.sanitize_filename(filename),
         file_size_bytes=len(data),
         checksum_sha256=sha256_of(data),
+        perceptual_hash=compute_perceptual_hash(data) if content_type.startswith("image/") else None,
         created_by=ctx.user_id,
         is_demo=settings.demo_mode,
     )
@@ -379,48 +431,167 @@ def video_counts(ctx: RequestContext) -> dict[str, int]:
     return {str(status): int(count) for status, count in rows}
 
 
-def run_video_verification(ctx: RequestContext, video_id: uuid.UUID) -> dict:
-    """
-    Run the advisory video authenticity pipeline and persist the result.
+def enqueue_forensics_job(
+    ctx: RequestContext,
+    video: Video,
+    *,
+    force: bool = False,
+    run_visual_check: bool = False,
+) -> AIJob:
+    """Queue a dedicated background video authenticity & forensic analysis job."""
+    ctx.require("video:process")
+    if video.status == VideoStatus.PENDING_UPLOAD:
+        raise Conflict("The upload has not been finalised yet.", code="UPLOAD_INCOMPLETE")
 
-    The original file is never modified.  Forensic inspection operates on a
-    temporary copy streamed from private storage.  Results are advisory only
-    and must never be treated as definitive proof of authenticity.
+    key = f"forensics:{video.id}:{video.checksum_sha256 or 'none'}:v1"
+    if not force:
+        existing = ctx.session.execute(
+            select(AIJob).where(
+                AIJob.organization_id == ctx.organization_id, AIJob.idempotency_key == key
+            )
+        ).scalar_one_or_none()
+        if existing and existing.status in {JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.SUCCEEDED}:
+            return existing
+
+    job = AIJob(
+        organization_id=ctx.organization_id,
+        video_id=video.id,
+        job_type="video_forensics",
+        status=JobStatus.QUEUED,
+        stage=JobStage.QUEUED,
+        progress=0,
+        idempotency_key=key if not force else f"{key}:{uuid.uuid4().hex[:8]}",
+        model_name="roadguard-forensics",
+        model_version="1.0.0",
+        event_rules_version="1.0.0",
+        config_snapshot={
+            "run_visual_check": bool(run_visual_check),
+            "sample_frames": settings.video_forensics_sample_frames,
+        },
+        created_by=ctx.user_id,
+    )
+    ctx.session.add(job)
+    ctx.session.flush()
+
+    report = ctx.session.execute(
+        select(VideoForensicsReport).where(
+            VideoForensicsReport.organization_id == ctx.organization_id,
+            VideoForensicsReport.video_id == video.id,
+        )
+    ).scalar_one_or_none()
+    if report is None:
+        report = VideoForensicsReport(
+            organization_id=ctx.organization_id,
+            video_id=video.id,
+            ai_job_id=job.id,
+            job_status=JobStatus.QUEUED,
+            job_progress=0,
+            original_sha256=video.checksum_sha256,
+        )
+        ctx.session.add(report)
+    else:
+        report.ai_job_id = job.id
+        report.job_status = JobStatus.QUEUED
+        report.job_progress = 0
+        report.error_details = None
+    ctx.session.flush()
+
+    record_audit(
+        ctx.session,
+        organization_id=ctx.organization_id,
+        actor_id=ctx.user_id,
+        actor_label=ctx.principal.email,
+        action="video.forensics_queued",
+        entity_type="ai_job",
+        entity_id=job.id,
+        request_id=ctx.request_id,
+        summary=f"Forensic verification job queued for {video.original_filename}.",
+        metadata={"video_id": str(video.id), "run_visual_check": run_visual_check},
+    )
+
+    if settings.job_runner == "celery":
+        try:
+            from ai_engine.workers.celery_app import process_video_job
+
+            process_video_job.delay(str(job.id))
+        except Exception as exc:  # pragma: no cover - broker optional
+            logger.warning("celery_forensics_dispatch_failed job=%s error=%s", job.id, type(exc).__name__)
+
+    return job
+
+
+def forensic_frame_url(ctx: RequestContext, video_id: uuid.UUID, frame_number: int) -> str:
+    """Issue a short-lived signed download URL for an extracted keyframe thumbnail."""
+    ctx.require("evidence:read")
+    report = ctx.session.execute(
+        select(VideoForensicsReport).where(
+            VideoForensicsReport.organization_id == ctx.organization_id,
+            VideoForensicsReport.video_id == video_id,
+        )
+    ).scalar_one_or_none()
+    if report is None:
+        raise NotFound("Forensic report not found for this video.")
+    match = next(
+        (
+            item
+            for item in (report.extracted_frames or [])
+            if isinstance(item, dict) and int(item.get("frame_number", -1)) == frame_number
+        ),
+        None,
+    )
+    if match is None or not match.get("storage_key"):
+        raise NotFound("Extracted forensic keyframe not found.")
+    return get_storage().download_url(
+        key=str(match["storage_key"]),
+        organization_id=ctx.organization_id,
+        filename=f"frame_{frame_number}.png",
+        content_type="image/png",
+    )
+
+
+def run_video_verification(ctx: RequestContext, video_id: uuid.UUID, *, run_visual_check: bool = False) -> dict:
+    """
+    Run the advisory video authenticity pipeline synchronously over a read-only
+    temporary copy of the immutable original file, persisting both
+    VideoForensicsReport and Video.verification_result.
     """
     ctx.require("video:read")
     video = ctx.session.get(Video, video_id)
     if video is None:
-        from app.core.errors import NotFound
         raise NotFound("Video not found.")
 
-    from app.services.evidence_verification import verify_video
+    from app.services.video_forensics import analyze_and_persist_video_forensics
 
-    registered_camera_id = str(video.camera_id) if video.camera_id else None
+    storage = get_storage()
+    try:
+        data = storage.read_bytes(video.storage_key)
+    except Exception as exc:
+        logger.warning("verification_storage_read_failed video=%s error=%s", video_id, exc)
+        from app.services.evidence_verification import verify_video
+
+        fallback = verify_video(b"", video.original_filename).to_dict()
+        video.verification_result = fallback
+        ctx.session.flush()
+        return fallback
+
+    suffix = Path(video.original_filename).suffix or ".mp4"
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(data)
+        tmp_path = tmp.name
 
     try:
-        storage = get_storage()
-        stream = storage.open_stream(video.storage_key)
-        try:
-            data = stream.read()
-        finally:
-            stream.close()
-    except Exception as exc:
-        logger.warning(
-            "verification_storage_read_failed video=%s error=%s", video_id, exc
+        analyze_and_persist_video_forensics(
+            ctx.session,
+            organization_id=ctx.organization_id,
+            video_id=video.id,
+            local_video_path=tmp_path,
+            run_visual_check=run_visual_check,
         )
-        data = b""
+    finally:
+        with contextlib.suppress(OSError):
+            Path(tmp_path).unlink(missing_ok=True)
 
-    result = verify_video(
-        data,
-        video.original_filename,
-        registered_camera_id=registered_camera_id,
-    )
-    result_dict = result.to_dict()
-
-    # Persist the advisory result — this never blocks or gates the upload.
-    video.verification_result = result_dict
-    ctx.session.flush()
-
+    result_dict = dict(video.verification_result or {})
     record_audit(
         ctx.session,
         organization_id=ctx.organization_id,
@@ -431,10 +602,8 @@ def run_video_verification(ctx: RequestContext, video_id: uuid.UUID) -> dict:
         entity_id=video.id,
         request_id=ctx.request_id,
         summary=(
-            f"Advisory verification complete: "
-            f"integrity={result_dict.get('file_integrity')} "
-            f"manipulation={result_dict.get('manipulation_assessment')} "
-            f"overall={result_dict.get('overall_status')}"
+            f"Advisory forensic verification complete: "
+            f"overall={result_dict.get('overall_status')} c2pa={result_dict.get('provenance_status')}"
         ),
         metadata={
             "overall_status": result_dict.get("overall_status"),

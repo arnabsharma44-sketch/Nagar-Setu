@@ -165,8 +165,25 @@ def me(request: Request, ctx: RequestContext = CurrentContext) -> Envelope[Sessi
 
 
 @router.get("/csrf", response_model=Envelope[dict])
-def csrf(request: Request) -> Envelope[dict]:
+def csrf(request: Request, response: Response) -> Envelope[dict]:
+    """Return (and refresh) the CSRF cookie.
+
+    Safe to call without an existing CSRF cookie — the browser receives a fresh
+    ``Set-Cookie: roadguard_csrf`` so that the very next mutating request can
+    include the ``x-csrf-token`` header required by the CSRF middleware.
+    """
     token = request.cookies.get(CSRF_COOKIE) or generate_csrf_token()
+    # Always (re-)write the cookie so the browser picks it up even after a
+    # hard-reload that wiped the previous cookie jar.
+    response.set_cookie(
+        CSRF_COOKIE,
+        token,
+        max_age=settings.refresh_token_ttl_days * 24 * 3600,
+        httponly=False,  # must be JS-readable so the frontend can send it as a header
+        secure=settings.cookie_secure,
+        samesite="lax",
+        path="/",
+    )
     return ok({"csrf_token": token}, request)
 
 

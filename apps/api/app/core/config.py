@@ -104,6 +104,16 @@ class Settings(BaseSettings):
     live_cctv_allowed_hosts: str = ""
     live_cctv_allowed_cidrs: str = ""
 
+    # --- evidence verification & QR portal ---
+    evidence_location_tolerance_meters: float = 500.0
+    video_forensics_location_tolerance_meters: float = 500.0
+    video_forensics_time_tolerance_seconds: float = 86400.0
+    video_forensics_sample_frames: int = 24
+    video_forensics_duplicate_phash_threshold: int = 8
+    video_ai_detector_backend: Literal["multi_signal_forensic", "onnx_spatiotemporal"] = "multi_signal_forensic"
+    video_ai_model_path: str = ""
+    public_app_url: str = "http://localhost:3000"
+
     # --- optional LLM assistant ---
     llm_provider: Literal["none", "openai"] = "none"
     llm_model: str = ""
@@ -152,11 +162,19 @@ class Settings(BaseSettings):
 
     @property
     def supported_video_content_types(self) -> set[str]:
-        return {"video/mp4", "video/quicktime", "video/x-matroska", "video/webm"}
+        return {
+            "video/mp4",
+            "video/quicktime",
+            "video/x-matroska",
+            "video/webm",
+            "video/x-msvideo",
+            "video/avi",
+            "video/msvideo",
+        }
 
     @property
     def supported_video_extensions(self) -> set[str]:
-        return {".mp4", ".mov", ".mkv", ".webm"}
+        return {".mp4", ".mov", ".mkv", ".webm", ".avi"}
 
     @property
     def database_tls_enabled(self) -> bool:

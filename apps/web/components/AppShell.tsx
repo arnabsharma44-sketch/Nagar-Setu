@@ -23,9 +23,13 @@ import {
   Radio,
   ScrollText,
   Shield,
+  ShieldCheck,
+  Upload,
   Users,
   Video,
   AlertTriangle,
+  Globe,
+  Activity,
   X,
 } from "lucide-react";
 import { useSession } from "@/lib/session";
@@ -44,7 +48,11 @@ interface NavItem {
 
 const COMMAND_NAV: NavItem[] = [
   { href: "/command", label: "Overview", icon: LayoutDashboard },
-  { href: "/command/cameras", label: "Cameras", icon: Camera },
+  { href: "/command/cameras", label: "Camera Registry", icon: Camera },
+  { href: "/command/cameras/directory", label: "Geo Directory", icon: Globe },
+  { href: "/command/cameras/health", label: "Camera Health", icon: Activity },
+  { href: "/command/cameras/imports", label: "CSV Imports", icon: Upload },
+  { href: "/command/evidence", label: "Evidence Verify", icon: ShieldCheck },
   { href: "/command/monitoring", label: "Monitoring", icon: Radio },
   { href: "/command/videos", label: "Videos & Jobs", icon: Video },
   { href: "/command/incidents", label: "Events", icon: AlertTriangle },

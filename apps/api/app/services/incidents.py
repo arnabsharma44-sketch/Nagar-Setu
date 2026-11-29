@@ -75,6 +75,15 @@ def camera_code_map(session: Session, camera_ids: list[uuid.UUID]) -> dict[uuid.
     return {camera_id: code for camera_id, code in rows}
 
 
+def camera_serial_map(session: Session, camera_ids: list[uuid.UUID]) -> dict[uuid.UUID, str | None]:
+    if not camera_ids:
+        return {}
+    rows = session.execute(
+        select(Camera.id, Camera.roadguard_serial).where(Camera.id.in_(camera_ids))
+    ).all()
+    return {camera_id: serial for camera_id, serial in rows}
+
+
 def evidence_for_incident(session: Session, incident_id: uuid.UUID) -> list[Evidence]:
     return list(
         session.execute(
@@ -144,6 +153,7 @@ def create_manual_incident(ctx: RequestContext, payload: ManualIncidentRequest) 
 
     incident = Incident(
         organization_id=ctx.organization_id,
+        incident_code=f"INC-{datetime.now(UTC).year}-{uuid.uuid4().hex[:6].upper()}",
         camera_id=camera.id if camera else None,
         incident_type=payload.incident_type,
         source_kind=IncidentSourceKind.MANUAL_OBSERVATION,
