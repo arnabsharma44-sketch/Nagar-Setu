@@ -39,8 +39,10 @@ from app.db.session import app_session_factory, apply_tenant_context, privileged
 from app.models import (  # noqa: E402
     AIJob,
     Camera,
+    CaptureMethod,
     Detection,
     Evidence,
+    EvidenceSourceType,
     EvidenceType,
     Incident,
     IncidentSourceKind,
@@ -48,12 +50,16 @@ from app.models import (  # noqa: E402
     JobStatus,
     ReviewStatus,
     Video,
+    VideoForensicsReport,
     VideoStatus,
 )
+from app.services.evidence_ingest import allocate_evidence_code  # noqa: E402
+from app.services.evidence_verification import compute_perceptual_hash  # noqa: E402
 from app.services.events import publish_event  # noqa: E402
 from app.services.geo import set_point  # noqa: E402
 from app.services.storage import build_storage_key, get_storage, sha256_of  # noqa: E402
-from sqlalchemy import text  # noqa: E402
+from app.services.video_forensics import analyze_and_persist_video_forensics  # noqa: E402
+from sqlalchemy import select, text  # noqa: E402
 
 logger = logging.getLogger("roadguard.worker")
 
@@ -61,6 +67,7 @@ logger = logging.getLogger("roadguard.worker")
 class JobContext:
     def __init__(self, job_id: uuid.UUID) -> None:
         self.job_id = job_id
+        self.job_type: str = "video_analysis"
         self.organization_id: uuid.UUID | None = None
         self.video_id: uuid.UUID | None = None
         self.camera_id: uuid.UUID | None = None
@@ -79,6 +86,7 @@ def load_job_context(job_id: uuid.UUID) -> JobContext:
         video = session.get(Video, job.video_id)
         if video is None:
             raise NotFound(f"Video for job {job_id} not found")
+        context.job_type = job.job_type or "video_analysis"
         context.organization_id = job.organization_id
         context.video_id = video.id
         context.camera_id = video.camera_id
@@ -214,6 +222,10 @@ def _persist_result(
         if job is None:
             raise NotFound("Job disappeared while persisting results")
         video = session.get(Video, job.video_id)
+        camera = session.get(Camera, context.camera_id) if context.camera_id else None
+        camera_serial = camera.roadguard_serial if camera else None
+        resolved_cam_lat = camera.latitude if camera and camera.latitude is not None else camera_lat
+        resolved_cam_lon = camera.longitude if camera and camera.longitude is not None else camera_lon
 
         # Detections (job-local track ids, sampled frames only).
         session.bulk_save_objects(
@@ -237,12 +249,16 @@ def _persist_result(
         if evidence_author is None:
             raise RuntimeError("Job has no attributable author for evidence creation")
         event_base_time = video_recorded_at or video.created_at
+        if camera is not None and result.detections:
+            max_frame = max(d.frame_number for _, d in result.detections)
+            camera.frame_count = int(camera.frame_count or 0) + max(1, max_frame)
         for event in result.events:
             event_time = event_base_time
             if video_recorded_at is not None:
                 event_time = video_recorded_at + timedelta(seconds=event.start_offset_seconds)
             incident = Incident(
                 organization_id=organization_id,
+                incident_code=f"INC-{datetime.now(UTC).year}-{uuid.uuid4().hex[:6].upper()}",
                 camera_id=context.camera_id,
                 video_id=video.id if video else None,
                 ai_job_id=job_id,
@@ -268,8 +284,8 @@ def _persist_result(
                 limitations=event.limitations,
                 is_demo=settings.demo_mode,
             )
-            if camera_lat is not None and camera_lon is not None:
-                set_point(incident, camera_lat, camera_lon, camera_quality)
+            if resolved_cam_lat is not None and resolved_cam_lon is not None:
+                set_point(incident, resolved_cam_lat, resolved_cam_lon, camera_quality)
             session.add(incident)
             session.flush()
             incident_ids.append(incident.id)
@@ -280,6 +296,7 @@ def _persist_result(
             annotated = read_annotated_source(source_path, event.start_offset_seconds, annotations)
             if annotated is not None:
                 frame_bytes = encode_png(annotated)
+                frame_hash = sha256_of(frame_bytes)
                 key = build_storage_key(
                     str(organization_id), "evidence", str(incident.id), f"frame_{int(event.start_offset_seconds)}.png"
                 )
@@ -287,15 +304,32 @@ def _persist_result(
                 session.add(
                     Evidence(
                         organization_id=organization_id,
+                        evidence_code=allocate_evidence_code(session, organization_id),
                         incident_id=incident.id,
+                        camera_id=context.camera_id,
+                        camera_serial_snapshot=camera_serial,
+                        source_type=EvidenceSourceType.CCTV_FRAME,
+                        capture_method=CaptureMethod.CCTV_EXTRACT,
+                        original_file_reference=key,
                         storage_key=key,
                         evidence_type=EvidenceType.ANNOTATED_FRAME,
                         label=f"Annotated frame at {event.start_offset_seconds:.1f}s",
                         content_type="image/png",
                         original_filename=f"frame_{int(event.start_offset_seconds)}.png",
                         file_size_bytes=len(frame_bytes),
-                        checksum_sha256=sha256_of(frame_bytes),
+                        checksum_sha256=frame_hash,
+                        perceptual_hash=compute_perceptual_hash(frame_bytes),
                         timestamp_in_video=event.start_offset_seconds,
+                        frame_number=event.best_frame_number,
+                        frame_hash=frame_hash,
+                        reported_latitude=incident.latitude,
+                        reported_longitude=incident.longitude,
+                        reported_incident_at=incident.event_time,
+                        capture_latitude=resolved_cam_lat,
+                        capture_longitude=resolved_cam_lon,
+                        captured_at=event_time,
+                        camera_latitude_snapshot=resolved_cam_lat,
+                        camera_longitude_snapshot=resolved_cam_lon,
                         created_by=evidence_author,
                         is_demo=settings.demo_mode,
                     )
@@ -316,7 +350,13 @@ def _persist_result(
                 session.add(
                     Evidence(
                         organization_id=organization_id,
+                        evidence_code=allocate_evidence_code(session, organization_id),
                         incident_id=incident.id,
+                        camera_id=context.camera_id,
+                        camera_serial_snapshot=camera_serial,
+                        source_type=EvidenceSourceType.CCTV_CLIP,
+                        capture_method=CaptureMethod.CCTV_EXTRACT,
+                        original_file_reference=key,
                         storage_key=key,
                         evidence_type=EvidenceType.EVENT_CLIP,
                         label="Annotated event clip",
@@ -325,6 +365,15 @@ def _persist_result(
                         file_size_bytes=len(clip),
                         checksum_sha256=sha256_of(clip),
                         timestamp_in_video=event.start_offset_seconds,
+                        frame_number=event.best_frame_number,
+                        reported_latitude=incident.latitude,
+                        reported_longitude=incident.longitude,
+                        reported_incident_at=incident.event_time,
+                        capture_latitude=resolved_cam_lat,
+                        capture_longitude=resolved_cam_lon,
+                        captured_at=event_time,
+                        camera_latitude_snapshot=resolved_cam_lat,
+                        camera_longitude_snapshot=resolved_cam_lon,
                         created_by=evidence_author,
                         is_demo=settings.demo_mode,
                     )
@@ -387,7 +436,8 @@ def process_job(job_id: uuid.UUID | str) -> dict[str, Any]:
 
     storage = get_storage()
     temp_dir = tempfile.mkdtemp(prefix="roadguard-job-")
-    source_path = os.path.join(temp_dir, "source.bin")
+    ext = Path(context.storage_key or "").suffix or ".mp4"
+    source_path = os.path.join(temp_dir, f"source{ext}")
     try:
         if not context.storage_key:
             raise RuntimeError("Job has no storage key")
@@ -398,6 +448,47 @@ def process_job(job_id: uuid.UUID | str) -> dict[str, Any]:
             return {"status": "failed", "error_code": "SOURCE_MISSING"}
         with open(source_path, "wb") as handle:
             handle.write(data)
+
+        if context.job_type == "video_forensics":
+            if context.video_id is None:
+                raise RuntimeError("Forensic job has no video_id")
+            with tenant_session(organization_id) as session:
+                report = analyze_and_persist_video_forensics(
+                    session,
+                    organization_id=organization_id,
+                    video_id=context.video_id,
+                    local_video_path=source_path,
+                    ai_job_id=job_uuid,
+                    run_visual_check=bool(context.config_snapshot.get("run_visual_check", False)),
+                    progress_cb=lambda value, stage: _update_progress(job_uuid, organization_id, value, "evidence"),
+                )
+                job = session.get(AIJob, job_uuid)
+                if job is not None:
+                    job.status = JobStatus.SUCCEEDED
+                    job.stage = JobStage.COMPLETED
+                    job.progress = 100
+                    job.completed_at = datetime.now(UTC)
+                    job.lease_owner = None
+                    job.lease_expires_at = None
+                    job.result_summary = {
+                        "overall_status": report.overall_status.value,
+                        "c2pa_state": report.c2pa_state.value,
+                        "duplicate_match_kind": report.duplicate_match_kind.value,
+                        "frames_extracted": len(report.extracted_frames or []),
+                    }
+                publish_event(
+                    organization_id=organization_id,
+                    event_type="video.forensics_completed",
+                    resource_type="video",
+                    resource_id=context.video_id,
+                    data={
+                        "job_id": str(job_uuid),
+                        "video_id": str(context.video_id),
+                        "overall_status": report.overall_status.value,
+                    },
+                )
+            logger.info("forensics_job_succeeded job=%s video=%s", job_uuid, context.video_id)
+            return {"status": "succeeded", "video_id": str(context.video_id)}
 
         detector = _build_detector(context.config_snapshot)
         camera_lat = camera_lon = None
@@ -437,6 +528,26 @@ def process_job(job_id: uuid.UUID | str) -> dict[str, Any]:
             camera_quality=camera_quality,
             source_path=source_path,
         )
+        # Also run advisory video forensics on the uploaded footage so every video gets a report
+        if context.video_id is not None:
+            try:
+                with tenant_session(organization_id) as fsession:
+                    analyze_and_persist_video_forensics(
+                        fsession,
+                        organization_id=organization_id,
+                        video_id=context.video_id,
+                        local_video_path=source_path,
+                        ai_job_id=job_uuid,
+                    )
+            except Exception as fexc:  # pragma: no cover - never fail detection persistence on optional forensics error
+                logger.warning("inline_forensics_failed video=%s err=%s", context.video_id, fexc)
+                with tenant_session(organization_id) as fsession:
+                    rep = fsession.execute(
+                        select(VideoForensicsReport).where(VideoForensicsReport.video_id == context.video_id)
+                    ).scalar_one_or_none()
+                    if rep is not None:
+                        rep.job_status = JobStatus.FAILED
+                        rep.error_details = f"{type(fexc).__name__}: {str(fexc)[:300]}"
         logger.info(
             "job_succeeded job=%s events=%s detections=%s",
             job_uuid,

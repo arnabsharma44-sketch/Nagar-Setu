@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, setCsrfTokenCache } from "@/lib/api";
 import type { BootstrapMeta, Session } from "@/lib/types";
 import { MOCK_BOOTSTRAP_META, MOCK_SESSION } from "@/lib/mockData";
 
@@ -33,6 +33,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
       ]);
       setSession(current);
       setMeta(bootstrap);
+      // Eagerly refresh the CSRF cookie so the first mutating request succeeds
+      // even after a hard-reload that wiped the previous cookie jar.
+      void api.get<{ csrf_token: string }>("/api/v1/auth/csrf").then((r) => {
+        if (r?.csrf_token) setCsrfTokenCache(r.csrf_token);
+      });
     } catch (err) {
       // Preserve real backend 401 redirect when API is running; only use temporary offline preview when unreachable
       if (

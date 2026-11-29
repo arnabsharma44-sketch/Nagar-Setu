@@ -86,6 +86,14 @@ export interface Camera {
 export interface Video {
   id: string;
   camera_id: string | null;
+  incident_id?: string | null;
+  incident_category?: string | null;
+  upload_source?: string;
+  uploaded_at?: string | null;
+  reported_latitude?: number | null;
+  reported_longitude?: number | null;
+  reported_location_label?: string | null;
+  reported_incident_at?: string | null;
   original_filename: string;
   content_type: string;
   file_size_bytes: number;
@@ -101,11 +109,102 @@ export interface Video {
   uploaded_by: string;
   created_at: string;
   is_demo: boolean;
+  verification_result?: Record<string, unknown> | null;
+}
+
+export interface VideoVerificationResult {
+  id: string;
+  check_type: string;
+  result: string;
+  explanation: string;
+  confidence: number | null;
+  model_version: string | null;
+  relevant_timestamps: number[];
+  supporting_data: Record<string, unknown>;
+  limitations: string[];
+  created_at: string;
+}
+
+export interface VideoReviewHistory {
+  id: string;
+  reviewer_id: string;
+  reviewer_label: string | null;
+  decision: string;
+  notes: string;
+  reviewed_at: string;
+}
+
+export interface ForensicFrame {
+  frame_number: number;
+  timestamp_seconds: number;
+  is_flagged: boolean;
+  flag_reasons: string[];
+}
+
+export interface SimilarVideoMatch {
+  video_id: string;
+  original_filename: string;
+  uploaded_at: string;
+  match_type: string;
+  similarity: number;
+  incident_id: string | null;
+}
+
+export interface VideoForensicsReport {
+  id: string;
+  video_id: string;
+  ai_job_id: string | null;
+  job_status: JobStatus;
+  job_progress: number;
+  analysis_started_at: string | null;
+  analysis_completed_at: string | null;
+  error_details: string | null;
+  analysis_version: string;
+  overall_status: string;
+  ffprobe_metadata: Record<string, unknown>;
+  original_sha256: string | null;
+  video_fingerprint: string | null;
+  audio_fingerprint: string | null;
+  duplicate_match_kind: string;
+  exact_duplicate_video_id: string | null;
+  similar_videos: SimilarVideoMatch[];
+  c2pa_state: string;
+  c2pa_details: Record<string, unknown>;
+  reported_latitude: number | null;
+  reported_longitude: number | null;
+  reported_location_label: string | null;
+  reported_incident_at: string | null;
+  extracted_gps_latitude: number | null;
+  extracted_gps_longitude: number | null;
+  extracted_creation_time: string | null;
+  timestamp_delta_seconds: number | null;
+  location_delta_meters: number | null;
+  camera_id: string | null;
+  camera_serial_snapshot: string | null;
+  camera_location_snapshot: Record<string, unknown> | null;
+  camera_health_snapshot: Record<string, unknown> | null;
+  extracted_frames: ForensicFrame[];
+  limitations: string[];
+  human_verdict: string | null;
+  human_verdict_by: string | null;
+  human_verdict_at: string | null;
+  human_verdict_notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VideoForensicsBundle {
+  video: Video;
+  report: VideoForensicsReport | null;
+  checks: VideoVerificationResult[];
+  reviews: VideoReviewHistory[];
+  disclaimer: string;
 }
 
 export interface Job {
   id: string;
   video_id: string;
+  job_type?: string;
   status: JobStatus;
   stage: string;
   progress: number;

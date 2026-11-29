@@ -7,7 +7,7 @@ import uuid
 from app.api.deps import CurrentContext, RequestContext
 from app.core.config import settings
 from app.core.errors import NotFound
-from app.models import AIJob, Evidence, Video
+from app.models import AIJob, Evidence, Video, VideoForensicsReport
 from app.schemas.common import Envelope, ok, paginate
 from app.schemas.domain import (
     EvidenceOut,
@@ -18,10 +18,23 @@ from app.schemas.domain import (
     ProcessVideoRequest,
     UploadUrlRequest,
     UploadUrlResponse,
+    VideoForensicsAnalyzeRequest,
+    VideoForensicsBundleOut,
+    VideoForensicsReviewRequest,
+    VideoForensicsSummaryOut,
     VideoOut,
+    VideoReviewHistoryOut,
     VideoVerificationOut,
 )
-from app.schemas.serializers import evidence_out, job_out, video_out
+from app.schemas.serializers import (
+    evidence_out,
+    job_out,
+    video_forensics_report_out,
+    video_out,
+    video_review_out,
+    video_verification_check_out,
+)
+from app.services import video_forensics as forensics_service
 from app.services import videos as video_service
 from fastapi import APIRouter, Query, Request
 from sqlalchemy import func, select
@@ -72,6 +85,40 @@ def list_videos(
         statement.order_by(Video.created_at.desc()).limit(limit).offset(offset)
     ).scalars()
     return ok([video_out(row) for row in rows], request, pagination=paginate(limit, offset, total))
+
+
+@router.get("/videos/forensics/summary", response_model=Envelope[VideoForensicsSummaryOut])
+def forensics_summary(
+    request: Request, ctx: RequestContext = CurrentContext
+) -> Envelope[VideoForensicsSummaryOut]:
+    ctx.require("video:read")
+    rows = ctx.session.execute(
+        select(VideoForensicsReport.overall_status, func.count()).group_by(
+            VideoForensicsReport.overall_status
+        )
+    ).all()
+    by_status = {str(st.value if hasattr(st, "value") else st): int(cnt) for st, cnt in rows}
+    total = sum(by_status.values())
+    pending_review = int(
+        ctx.session.execute(
+            select(func.count())
+            .select_from(VideoForensicsReport)
+            .where(VideoForensicsReport.human_verdict.is_(None))
+        ).scalar_one()
+    )
+    flagged = (
+        by_status.get("ai_indicators_detected", 0)
+        + by_status.get("manipulation_indicators_detected", 0)
+    )
+    return ok(
+        VideoForensicsSummaryOut(
+            total_reports=total,
+            by_overall_status=by_status,
+            pending_human_review=pending_review,
+            flagged_ai_or_manipulation=flagged,
+        ),
+        request,
+    )
 
 
 @router.get("/videos/{video_id}", response_model=Envelope[VideoOut])
@@ -275,3 +322,121 @@ def get_evidence_verification(
             request,
         )
     return ok(ImageVerificationOut(**vr), request)
+
+
+@router.get(
+    "/videos/{video_id}/forensics",
+    response_model=Envelope[VideoForensicsBundleOut],
+    summary="Detailed video authenticity and forensic verification report",
+)
+def get_video_forensics(
+    video_id: uuid.UUID, request: Request, ctx: RequestContext = CurrentContext
+) -> Envelope[VideoForensicsBundleOut]:
+    ctx.require("video:read")
+    video, report, checks, reviews = forensics_service.get_forensics_report_bundle(
+        ctx.session, video_id=video_id
+    )
+    bundle = VideoForensicsBundleOut(
+        video=video_out(video),
+        report=video_forensics_report_out(report) if report is not None else None,
+        checks=[video_verification_check_out(row) for row in checks],
+        reviews=[video_review_out(row, reviewer_label=label) for row, label in reviews],
+    )
+    return ok(bundle, request)
+
+
+@router.post(
+    "/videos/{video_id}/forensics/analyze",
+    response_model=Envelope[dict],
+    summary="Queue or execute forensic authenticity analysis for a video",
+)
+def analyze_video_forensics_endpoint(
+    video_id: uuid.UUID,
+    payload: VideoForensicsAnalyzeRequest,
+    request: Request,
+    ctx: RequestContext = CurrentContext,
+) -> Envelope[dict]:
+    ctx.require("video:process")
+    video = ctx.session.get(Video, video_id)
+    if video is None:
+        raise NotFound("Video not found.")
+
+    if payload.async_job:
+        job = video_service.enqueue_forensics_job(
+            ctx,
+            video,
+            force=payload.force,
+            run_visual_check=payload.run_visual_check,
+        )
+        return ok(
+            {
+                "mode": "background_job",
+                "job_id": str(job.id),
+                "status": job.status.value,
+                "video_id": str(video.id),
+            },
+            request,
+        )
+
+    result_dict = video_service.run_video_verification(
+        ctx, video_id, run_visual_check=payload.run_visual_check
+    )
+    return ok(
+        {
+            "mode": "inline",
+            "video_id": str(video.id),
+            "overall_status": result_dict.get("overall_status"),
+        },
+        request,
+    )
+
+
+@router.get(
+    "/videos/{video_id}/forensics/frames/{frame_number}/url",
+    response_model=Envelope[EvidenceUrlOut],
+    summary="Signed URL for an extracted forensic keyframe preview",
+)
+def forensic_frame_download_url(
+    video_id: uuid.UUID,
+    frame_number: int,
+    request: Request,
+    ctx: RequestContext = CurrentContext,
+) -> Envelope[EvidenceUrlOut]:
+    url = video_service.forensic_frame_url(ctx, video_id, frame_number)
+    return ok(
+        EvidenceUrlOut(
+            evidence_id=video_id,
+            url=url,
+            expires_in=settings.signed_url_ttl_seconds,
+            content_type="image/png",
+        ),
+        request,
+    )
+
+
+@router.post(
+    "/videos/{video_id}/forensics/review",
+    response_model=Envelope[VideoReviewHistoryOut],
+    summary="Submit an authorized human reviewer forensic decision",
+)
+def review_video_forensics(
+    video_id: uuid.UUID,
+    payload: VideoForensicsReviewRequest,
+    request: Request,
+    ctx: RequestContext = CurrentContext,
+) -> Envelope[VideoReviewHistoryOut]:
+    _report, review_row = forensics_service.submit_forensics_review(
+        ctx.session,
+        organization_id=ctx.organization_id,
+        actor_id=ctx.user_id,
+        actor_label=ctx.principal.email,
+        permissions=ctx.principal.permissions,
+        video_id=video_id,
+        decision=payload.decision,
+        notes=payload.notes,
+        request_id=ctx.request_id,
+    )
+    return ok(
+        video_review_out(review_row, reviewer_label=ctx.principal.full_name or ctx.principal.email),
+        request,
+    )

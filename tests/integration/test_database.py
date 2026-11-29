@@ -19,6 +19,7 @@ class TestDatabaseSchema:
             "investigations", "recommendations", "work_orders",
             "work_order_status_history", "verifications", "audit_logs",
             "hotspot_analyses",
+            "video_forensics_reports", "video_verification_results", "video_review_history",
         }
         assert expected_tables.issubset(set(tables)), f"Missing tables: {expected_tables - set(tables)}"
 
@@ -64,6 +65,7 @@ class TestDatabaseSchema:
                 "investigations", "recommendations", "work_orders",
                 "work_order_status_history", "verifications", "audit_logs",
                 "hotspot_analyses",
+                "video_forensics_reports", "video_verification_results", "video_review_history",
             }
             assert tenant_tables.issubset(tables_with_rls)
 

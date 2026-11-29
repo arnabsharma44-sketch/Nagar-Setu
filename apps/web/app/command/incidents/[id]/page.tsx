@@ -116,6 +116,14 @@ export default function IncidentDetailPage() {
         actions={
           <>
             <StatusBadge status={record.review_status} />
+            {record.video_id ? (
+              <Link
+                href={`/command/videos/${record.video_id}`}
+                className="inline-flex items-center rounded-[10px] border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--accent-primary)] transition hover:opacity-90"
+              >
+                Video Forensics
+              </Link>
+            ) : null}
             {has("investigation:create") || has("investigation:manage") ? (
               <Button tone="command" variant="secondary" onClick={() => void openInvestigation()} disabled={busy}>
                 Open investigation

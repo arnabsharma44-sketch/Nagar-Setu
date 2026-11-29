@@ -37,9 +37,47 @@ function readCookie(name: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
+/**
+ * In-memory CSRF token cache.
+ *
+ * The backend writes the `roadguard_csrf` cookie at login; after a hard-reload
+ * the cookie may be absent until the user submits a form.  When the cookie is
+ * missing we fall back to this cache which is populated by `ensureCsrfToken()`.
+ */
+let _csrfTokenCache: string | null = null;
+
+/** Set the in-memory cache (called by session loader and /csrf fetch). */
+export function setCsrfTokenCache(token: string | null): void {
+  _csrfTokenCache = token;
+}
+
+/**
+ * Fetch a fresh CSRF token from the backend and cache it in both the
+ * in-memory store and (via Set-Cookie) the browser cookie jar.
+ * Returns the token, or null when the backend is unreachable.
+ */
+async function fetchCsrfToken(): Promise<string | null> {
+  try {
+    const response = await fetch("/api/v1/auth/csrf", {
+      method: "GET",
+      credentials: "include",
+    });
+    if (!response.ok) return null;
+    const text = await response.text();
+    const body = JSON.parse(text) as { data?: { csrf_token?: string } };
+    const token = body.data?.csrf_token ?? null;
+    if (token) _csrfTokenCache = token;
+    return token;
+  } catch {
+    return null;
+  }
+}
+
 function baseHeaders(headers?: HeadersInit): Headers {
   const result = new Headers(headers);
-  const csrf = readCookie("roadguard_csrf");
+  // Prefer the live cookie (set by login / /csrf endpoint); fall back to the
+  // in-memory cache populated by ensureCsrfToken / session load.
+  const csrf = readCookie("roadguard_csrf") ?? _csrfTokenCache;
   if (csrf && !result.has("x-csrf-token")) result.set("x-csrf-token", csrf);
   return result;
 }
@@ -57,7 +95,7 @@ async function refreshSession(): Promise<boolean> {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}, allowRetry = true): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, allowRetry = true, _csrfRetried = false): Promise<T> {
   const isGet = !init.method || init.method.toUpperCase() === "GET";
   let response: Response;
   try {
@@ -161,6 +199,26 @@ async function request<T>(path: string, init: RequestInit = {}, allowRetry = tru
     const envelope = body as
       | { error?: { code?: string; message?: string; details?: Array<{ field?: string | null; reason: string }> } }
       | null;
+
+    // --- CSRF auto-recovery ---
+    // When the backend returns 403 CSRF_FAILED it means the CSRF cookie was
+    // absent or stale (e.g. after a hard-reload).  Fetch a fresh token from
+    // /api/v1/auth/csrf (which also writes the Set-Cookie) then retry once.
+    if (
+      !isGet &&
+      response.status === 403 &&
+      envelope?.error?.code === "CSRF_FAILED" &&
+      allowRetry
+    ) {
+      const freshToken = await fetchCsrfToken();
+      if (freshToken) {
+        // Rebuild init with the fresh token in the header directly so we don't
+        // depend on the cookie being written by the time we re-read it.
+        const newHeaders = new Headers(baseHeaders(init.headers));
+        newHeaders.set("x-csrf-token", freshToken);
+        return request<T>(path, { ...init, headers: newHeaders }, false);
+      }
+    }
 
     // Fall back to preview data when backend is unreachable (5xx without JSON error envelope)
     const isOfflineProxyFailure =

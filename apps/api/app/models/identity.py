@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     String,
     UniqueConstraint,
     func,
@@ -17,7 +18,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
-from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+from app.db.base import Base, TenantScopedMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from app.models._types import enum_column
 from app.models.enums import OrganizationType
 
@@ -118,3 +119,31 @@ class RefreshSession(UUIDPrimaryKeyMixin, Base):
     replaced_by_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
     user_agent: Mapped[str | None] = mapped_column(String(255))
     ip_address: Mapped[str | None] = mapped_column(String(64))
+
+
+class UserJurisdictionScope(UUIDPrimaryKeyMixin, TenantScopedMixin, TimestampMixin, Base):
+    """Geographic jurisdiction restrictions for city, district or ward administrators."""
+
+    __tablename__ = "user_jurisdiction_scopes"
+    __table_args__ = (
+        UniqueConstraint("user_id", "location_id", name="uq_user_jurisdiction_user_location"),
+        ForeignKeyConstraint(
+            ["user_id", "organization_id"],
+            ["users.id", "users.organization_id"],
+            name="fk_user_jurisdiction_user_tenant",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["location_id", "organization_id"],
+            ["locations.id", "locations.organization_id"],
+            name="fk_user_jurisdiction_location_tenant",
+            ondelete="CASCADE",
+        ),
+        Index("ix_user_jurisdiction_org_user", "organization_id", "user_id"),
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False, index=True)
+    location_id: Mapped[uuid.UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False, index=True)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    notes: Mapped[str | None] = mapped_column(String(500))
+

@@ -6,6 +6,7 @@ import logging
 import time
 import uuid
 
+from app.core.config import settings
 from app.core.errors import error_body
 from app.core.security import tokens_equal
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -35,11 +36,17 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         started = time.perf_counter()
 
+        is_dev_demo_cookie = (
+            settings.disable_auth
+            and settings.environment == "development"
+            and request.cookies.get("roadguard_access") == "demo_session_token"
+        )
         if (
             request.method in UNSAFE_METHODS
             and request.cookies.get("roadguard_access")
             and not request.headers.get("authorization")
             and not _is_csrf_exempt(request.url.path)
+            and not is_dev_demo_cookie
         ):
             header_token = request.headers.get("x-csrf-token")
             cookie_token = request.cookies.get("roadguard_csrf")

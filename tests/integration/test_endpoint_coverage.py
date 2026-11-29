@@ -375,11 +375,47 @@ def test_every_documented_operation_is_exercised(client, login_as, tmp_path) -> 
         expect=(200, 201),
     ).json()["data"]
     calls.call("GET", "/api/v1/videos")
+    calls.call("GET", "/api/v1/videos/forensics/summary")
     calls.call("GET", f"/api/v1/videos/{video['id']}", template="/api/v1/videos/{video_id}")
+    calls.call(
+        "GET",
+        f"/api/v1/videos/{video['id']}/verification",
+        template="/api/v1/videos/{video_id}/verification",
+    )
+    calls.call(
+        "POST",
+        f"/api/v1/videos/{video['id']}/verify",
+        template="/api/v1/videos/{video_id}/verify",
+    )
+    calls.call(
+        "POST",
+        f"/api/v1/videos/{video['id']}/forensics/analyze",
+        template="/api/v1/videos/{video_id}/forensics/analyze",
+        json={"force": True, "run_visual_check": False, "async_job": False},
+    )
+    calls.call(
+        "GET",
+        f"/api/v1/videos/{video['id']}/forensics",
+        template="/api/v1/videos/{video_id}/forensics",
+    )
+    calls.call(
+        "GET",
+        f"/api/v1/videos/{video['id']}/forensics/frames/0/url",
+        template="/api/v1/videos/{video_id}/forensics/frames/{frame_number}/url",
+        expect=(200, 404),
+    )
+    calls.call(
+        "POST",
+        f"/api/v1/videos/{video['id']}/forensics/review",
+        template="/api/v1/videos/{video_id}/forensics/review",
+        role=REVIEWER,
+        json={"decision": "note_added", "notes": "Endpoint coverage note verified."},
+    )
     playback = calls.call(
         "GET",
         f"/api/v1/videos/{video['id']}/playback-url",
         template="/api/v1/videos/{video_id}/playback-url",
+        role=POLICE,
     ).json()["data"]["url"]
     if playback.startswith("/"):
         assert client.get(playback).status_code == 200
@@ -388,6 +424,7 @@ def test_every_documented_operation_is_exercised(client, login_as, tmp_path) -> 
         "POST",
         f"/api/v1/videos/{video['id']}/process",
         template="/api/v1/videos/{video_id}/process",
+        role=POLICE,
         json={"force_reprocess": False},
     ).json()["data"]
     calls.call("GET", "/api/v1/jobs")
@@ -595,6 +632,11 @@ def test_every_documented_operation_is_exercised(client, login_as, tmp_path) -> 
         f"/api/v1/evidence/{evidence['id']}",
         template="/api/v1/evidence/{evidence_id}",
     )
+    calls.call(
+        "GET",
+        f"/api/v1/evidence/{evidence['id']}/verification",
+        template="/api/v1/evidence/{evidence_id}/verification",
+    )
     evidence_url = calls.call(
         "GET",
         f"/api/v1/evidence/{evidence['id']}/url",
@@ -674,7 +716,7 @@ def test_anonymous_callers_cannot_reach_protected_operations(anonymous) -> None:
     placeholder = "00000000-0000-4000-8000-000000000000"
 
     for path, operations in spec["paths"].items():
-        concrete = path.replace("{token}", "invalid-token")
+        concrete = path.replace("{token}", "invalid-token").replace("{frame_number}", "0")
         for parameter in ("department_id", "contractor_id", "asset_id", "contract_id",
                           "camera_id", "video_id", "job_id", "evidence_id",
                           "incident_id", "hotspot_id", "investigation_id",

@@ -12,16 +12,59 @@ class OrganizationType(StrEnum):
     DEMO = "demo"
 
 
+class LocationLevel(StrEnum):
+    COUNTRY = "country"
+    STATE = "state"
+    DISTRICT = "district"
+    CITY = "city"
+    ZONE = "zone"
+    WARD = "ward"
+    LOCALITY = "locality"
+
+
+class InventoryCoverageStatus(StrEnum):
+    UNKNOWN = "unknown"
+    PARTIAL = "partial"
+    VERIFIED_COMPLETE = "verified_complete"
+
+
+class CameraType(StrEnum):
+    FIXED_DOME = "fixed_dome"
+    PTZ = "ptz"
+    ANPR = "anpr"
+    BULLET = "bullet"
+    MULTISENSOR = "multisensor"
+    PANORAMIC = "panoramic"
+    BODY_WORN_DOCK = "body_worn_dock"
+    MOBILE_UNIT = "mobile_unit"
+    OTHER = "other"
+
+
+class CameraSourceCategory(StrEnum):
+    MUNICIPAL_GOVERNMENT_CCTV = "municipal_government_cctv"
+    TRAFFIC_POLICE_CCTV = "traffic_police_cctv"
+    PRIVATE_AUTHORIZED_CCTV = "private_authorized_cctv"
+    REGISTERED_INSTITUTIONAL_CCTV = "registered_institutional_cctv"
+    OTHER_AUTHORIZED_SOURCE = "other_authorized_source"
+
+
 class CameraSourceType(StrEnum):
     UPLOAD_ASSOCIATION = "upload_association"
     RTSP = "rtsp"
     DEMO_REPLAY = "demo_replay"
+    ONVIF = "onvif"
+    APPROVED_ADAPTER = "approved_adapter"
+    NOT_CONFIGURED = "not_configured"
 
 
 class CameraConnectionStatus(StrEnum):
-    UNKNOWN = "unknown"
+    REGISTERED = "registered"
+    CONFIGURATION_PENDING = "configuration_pending"
     ONLINE = "online"
     OFFLINE = "offline"
+    CONNECTION_ERROR = "connection_error"
+    RETIRED = "retired"
+    UNKNOWN = "unknown"
     SIMULATED = "simulated"
 
 
@@ -99,9 +142,99 @@ class EvidenceType(StrEnum):
     ANNOTATED_FRAME = "annotated_frame"
     EVENT_CLIP = "event_clip"
     SOURCE_VIDEO = "source_video"
+    INCIDENT_PHOTO = "incident_photo"
     COMPLETION_PHOTO = "completion_photo"
     COMPLETION_DOCUMENT = "completion_document"
     OTHER = "other"
+
+
+class EvidenceSourceType(StrEnum):
+    CCTV_FRAME = "cctv_frame"
+    CCTV_CLIP = "cctv_clip"
+    USER_UPLOAD = "user_upload"
+    DEVICE_CAPTURE = "device_capture"
+    WORK_ORDER_COMPLETION = "work_order_completion"
+
+
+class CaptureMethod(StrEnum):
+    DEVICE_CAMERA = "device_camera"
+    GALLERY_UPLOAD = "gallery_upload"
+    CCTV_EXTRACT = "cctv_extract"
+    MANUAL_FILE = "manual_file"
+
+
+class VerificationCheckType(StrEnum):
+    FILE_INTEGRITY = "file_integrity"
+    LOCATION_CONSISTENCY = "location_consistency"
+    METADATA_INTEGRITY = "metadata_integrity"
+    DUPLICATE_DETECTION = "duplicate_detection"
+    DIGITAL_PROVENANCE = "digital_provenance"
+    VISUAL_LOCATION_CONSISTENCY = "visual_location_consistency"
+    # Video-specific forensic checks
+    VIDEO_METADATA = "video_metadata"
+    VIDEO_TEMPORAL_CONSISTENCY = "video_temporal_consistency"
+    VIDEO_MANIPULATION = "video_manipulation"
+    VIDEO_AI_GENERATION = "video_ai_generation"
+    VIDEO_AUDIO = "video_audio"
+    VIDEO_DUPLICATE = "video_duplicate"
+    VIDEO_SOURCE = "video_source"
+    VIDEO_LOCATION_TIME = "video_location_time"
+
+
+class VideoForensicsOverallStatus(StrEnum):
+    VERIFIED_SOURCE = "verified_source"
+    AI_INDICATORS_DETECTED = "ai_indicators_detected"
+    MANIPULATION_INDICATORS_DETECTED = "manipulation_indicators_detected"
+    NO_STRONG_INDICATORS = "no_strong_indicators"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
+    INCONCLUSIVE = "inconclusive"
+    HUMAN_REVIEW_REQUIRED = "human_review_required"
+
+
+class VideoForensicsCheckResult(StrEnum):
+    VERIFIED = "VERIFIED"
+    AI_INDICATORS_DETECTED = "AI_INDICATORS_DETECTED"
+    MANIPULATION_INDICATORS_DETECTED = "MANIPULATION_INDICATORS_DETECTED"
+    CONSISTENT = "CONSISTENT"
+    INCONSISTENT = "INCONSISTENT"
+    INCONCLUSIVE = "INCONCLUSIVE"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    NOT_AVAILABLE = "NOT_AVAILABLE"
+    HUMAN_REVIEW_REQUIRED = "HUMAN_REVIEW_REQUIRED"
+
+
+class VerificationCheckResult(StrEnum):
+    VERIFIED = "VERIFIED"
+    CONSISTENT = "CONSISTENT"
+    PARTIALLY_VERIFIED = "PARTIALLY_VERIFIED"
+    MISMATCH_DETECTED = "MISMATCH_DETECTED"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    NOT_AVAILABLE = "NOT_AVAILABLE"
+
+
+class ProvenanceState(StrEnum):
+    VALID = "VALID"
+    INVALID = "INVALID"
+    NOT_PRESENT = "NOT_PRESENT"
+    UNREADABLE = "UNREADABLE"
+    NOT_SUPPORTED = "NOT_SUPPORTED"
+
+
+class VideoForensicsReviewDecision(StrEnum):
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+    REQUEST_ADDITIONAL_FOOTAGE = "request_additional_footage"
+    FLAG_AI_GENERATION = "flag_ai_generation"
+    FLAG_MANIPULATION = "flag_manipulation"
+    FLAG_LOCATION_MISMATCH = "flag_location_mismatch"
+    NOTE_ADDED = "note_added"
+
+
+class DuplicateMatchKind(StrEnum):
+    EXACT_MATCH = "exact_match"
+    POSSIBLE_SIMILAR_FOOTAGE = "possible_similar_footage"
+    NO_MATCH_IDENTIFIED = "no_match_identified"
+    INSUFFICIENT_COMPARISON_DATA = "insufficient_comparison_data"
 
 
 class AssetType(StrEnum):

@@ -6,12 +6,19 @@ import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 
+from app.core.config import settings
 from app.core.errors import AuthenticationError, PermissionDenied
 from app.core.permissions import all_permissions_for_roles
+from app.core.scope import (
+    assert_location_in_scope,
+    resolve_allowed_location_ids,
+    user_root_location_ids,
+)
 from app.core.security import ACCESS_TOKEN_TYPE, decode_token
-from app.db.session import app_session_factory, apply_tenant_context
+from app.db.session import app_session_factory, apply_tenant_context, privileged_session
 from app.models import User
 from fastapi import Depends, Request
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 ACCESS_COOKIE = "roadguard_access"
@@ -28,6 +35,7 @@ class Principal:
     full_name: str
     department_id: uuid.UUID | None
     permissions: frozenset[str] = field(default_factory=frozenset)
+    authorized_location_ids: tuple[uuid.UUID, ...] = field(default_factory=tuple)
 
     def has(self, permission: str) -> bool:
         return permission in self.permissions
@@ -45,6 +53,23 @@ class RequestContext:
                 "Your role does not permit this action.", code="PERMISSION_DENIED"
             )
 
+    def require_location_in_scope(self, location_id: uuid.UUID | None) -> None:
+        assert_location_in_scope(
+            self.session,
+            organization_id=self.organization_id,
+            role=self.principal.role,
+            root_location_ids=self.principal.authorized_location_ids,
+            location_id=location_id,
+        )
+
+    def allowed_location_ids(self) -> set[uuid.UUID] | None:
+        return resolve_allowed_location_ids(
+            self.session,
+            organization_id=self.organization_id,
+            role=self.principal.role,
+            root_location_ids=self.principal.authorized_location_ids,
+        )
+
     @property
     def organization_id(self) -> uuid.UUID:
         return self.principal.organization_id
@@ -61,22 +86,56 @@ def _raw_token(request: Request) -> str | None:
     return request.cookies.get(ACCESS_COOKIE)
 
 
+def _is_dev_auth_bypass() -> bool:
+    return bool(settings.disable_auth and settings.environment == "development")
+
+
+def _dev_bypass_identity() -> tuple[uuid.UUID, uuid.UUID]:
+    """Resolve the default local-development user when DISABLE_AUTH=true."""
+    with privileged_session() as lookup:
+        user = lookup.execute(
+            select(User)
+            .where(User.is_active.is_(True), User.email == "ops@demo.roadguard.ai")
+            .limit(1)
+        ).scalar_one_or_none()
+        if user is None:
+            user = lookup.execute(
+                select(User)
+                .where(User.is_active.is_(True))
+                .order_by(User.created_at)
+                .limit(1)
+            ).scalar_one_or_none()
+        if user is None:
+            raise AuthenticationError(
+                "No active user found. Run scripts/seed_database.py or sign in."
+            )
+        return user.id, user.organization_id
+
+
 def get_request_context(request: Request) -> Iterator[RequestContext]:
-    """Authenticate, open a tenant-scoped session and yield it.
-
-    The role and permissions always come from the database row, never from the
-    request body, query string or token claims.
-    """
+    """Authenticate, open a tenant-scoped session and yield it."""
     raw = _raw_token(request)
-    if not raw:
-        raise AuthenticationError("Sign in to continue.")
+    dev_bypass = _is_dev_auth_bypass()
+    organization_id: uuid.UUID | None = None
+    user_id: uuid.UUID | None = None
 
-    payload = decode_token(raw, expected_type=ACCESS_TOKEN_TYPE)
-    try:
-        organization_id = uuid.UUID(str(payload["org"]))
-        user_id = uuid.UUID(str(payload["sub"]))
-    except (KeyError, ValueError) as exc:  # pragma: no cover - defensive
-        raise AuthenticationError("The supplied credential is not valid.") from exc
+    if raw and raw != "demo_session_token":
+        try:
+            payload = decode_token(raw, expected_type=ACCESS_TOKEN_TYPE)
+            organization_id = uuid.UUID(str(payload["org"]))
+            user_id = uuid.UUID(str(payload["sub"]))
+        except AuthenticationError:
+            if not dev_bypass:
+                raise
+        except (KeyError, ValueError) as exc:  # pragma: no cover - defensive
+            if not dev_bypass:
+                raise AuthenticationError("The supplied credential is not valid.") from exc
+
+    if organization_id is None or user_id is None:
+        if dev_bypass:
+            user_id, organization_id = _dev_bypass_identity()
+        else:
+            raise AuthenticationError("Sign in to continue.")
 
     session = app_session_factory()()
     try:
@@ -86,6 +145,9 @@ def get_request_context(request: Request) -> Iterator[RequestContext]:
         if user is None or user.organization_id != organization_id or not user.is_active:
             raise AuthenticationError("Your session is no longer valid. Please sign in again.")
 
+        scope_roots = user_root_location_ids(
+            session, user_id=user.id, organization_id=user.organization_id
+        )
         principal = Principal(
             user_id=user.id,
             organization_id=user.organization_id,
@@ -94,6 +156,7 @@ def get_request_context(request: Request) -> Iterator[RequestContext]:
             full_name=user.full_name,
             department_id=user.department_id,
             permissions=all_permissions_for_roles([user.role]),
+            authorized_location_ids=scope_roots,
         )
         context = RequestContext(
             session=session,
